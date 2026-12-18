@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Grounded Check</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      max-width: 850px;
+      margin: 40px auto;
+      padding: 0 20px;
+      background: #f4f6fa;
+      color: #172033;
+    }
+    textarea {
+      width: 100%;
+      min-height: 120px;
+      box-sizing: border-box;
+      padding: 12px;
+      border: 1px solid #b8c2d1;
+      border-radius: 8px;
+      font: inherit;
+    }
+    button {
+      margin: 16px 0;
+      padding: 12px 22px;
+      background: #2458cf;
+      color: white;
+      border: 0;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 16px;
+    }
+    article {
+      background: white;
+      padding: 16px;
+      border-radius: 10px;
+      margin: 12px 0;
+      border-left: 5px solid;
+    }
+    .supported { border-color: #16834a; }
+    .partial { border-color: #d39a16; }
+    .unsupported, .contradicted { border-color: #c43b3b; }
+    small { color: #526077; }
+  </style>
+</head>
+<body>
+  <h1>Grounded Check</h1>
+  <p>Check whether an AI answer is supported by a reference policy.</p>
+
+  <label for="reference"><strong>Reference policy</strong></label>
+  <textarea id="reference">Customers can return items within 30 days of delivery.
+Refunds are issued to the original payment method.
+Customers must include a receipt with each return.
+Shipping fees are not refundable.</textarea>
+
+  <p><label for="answer"><strong>AI answer</strong></label></p>
+  <textarea id="answer">Customers can return items within 30 days of delivery.
+Refunds are issued to the original payment method within 24 hours.
+Customers receive a free gift with every return.</textarea>
+
+  <button id="check">Check claims</button>
+
+  <h2>Results</h2>
+  <section id="results" aria-live="polite"></section>
+
+  <p><small>
+    This demo uses deterministic word matching. It can miss paraphrases,
+    conditions and exceptions.
+  </small></p>
+
+  <script>
+    const stop = new Set(
+      "a an the is are was were be been being to of for in on at by with and or that this it its as can may will must should do does customers customer you your they their".split(" ")
+    );
+
+    const neg = new Set([
+      "not", "never", "no", "cannot", "can't",
+      "doesn't", "isn't", "won't"
+    ]);
+
+    const aliases = {
+      days: "day", weeks: "week", months: "month",
+      hours: "hour", refunds: "refund", returned: "return",
+      returns: "return", shipped: "ship", shipping: "ship",
+      ships: "ship", receipts: "receipt", items: "item",
+      fees: "fee", orders: "order"
+    };
+
+    function words(text) {
+      return text.toLowerCase().replace(/’/g, "'")
+        .match(/[a-z]+(?:'[a-z]+)?|\d+(?:\.\d+)?/g) || [];
+    }
+
+    function tokens(text) {
+      return new Set(words(text)
+        .filter(w => !stop.has(w) && !neg.has(w))
+        .map(w => aliases[w] || w));
+    }
+
+    function negative(text) {
+      return words(text).some(w => neg.has(w));
+    }
+
+    function split(text) {
+      return text.trim().split(/(?<=[.!?])\s+|[;\n]+/)
+        .map(s => s.trim()).filter(Boolean);
+    }
+
+    function checkClaims(reference, answer) {
+      const policy = split(reference);
+
+      return split(answer).map(claim => {
+        const ct = tokens(claim);
+        let best = null;
+
+        for (const sentence of policy) {
+          const st = tokens(sentence);
+          const shared = [...ct].filter(w => st.has(w));
+          const coverage = ct.size ? shared.length / ct.size : 0;
+          const precision = st.size ? shared.length / st.size : 0;
+
+          if (!best || coverage > best.coverage ||
+              (coverage === best.coverage && precision > best.precision)) {
+            best = { sentence, st, shared, coverage, precision };
+          }
+        }
+
+        let verdict = "unsupported";
+
+        if (best && best.coverage > 0) {
+          const cn = [...ct].filter(w => /^\d/.test(w)).sort();
+          const sn = [...best.st].filter(w => /^\d/.test(w)).sort();
+          const sameWords = ct.size === best.st.size &&
+                            best.coverage === 1;
+          const close = best.shared.filter(w => !/^\d/.test(w)).length >= 2 &&
+                        best.precision >= 0.65;
+
+          if ((sameWords && negative(claim) !== negative(best.sentence)) ||
+              (close && cn.length && sn.length &&
+               cn.join(",") !== sn.join(","))) {
+            verdict = "contradicted";
+          } else if (best.coverage === 1 &&
+                     negative(claim) === negative(best.sentence)) {
+            verdict = "supported";
+          } else if (best.coverage >= 0.5) {
+            verdict = "partial";
+          }
+        }
+
+        return {
+          claim,
+          verdict,
+          evidence: best && best.coverage > 0 ? best.sentence : null,
+          coverage: best ? best.coverage : 0
+        };
+      });
+    }
+
+    document.getElementById("check").addEventListener("click", () => {
+      const reference = document.getElementById("reference").value;
+      const answer = document.getElementById("answer").value;
+      const results = document.getElementById("results");
+      results.replaceChildren();
+
+      if (!reference.trim() || !answer.trim()) {
+        results.textContent = "Enter both a reference and an answer.";
+        return;
+      }
+
+      for (const result of checkClaims(reference, answer)) {
+        const card = document.createElement("article");
+        card.className = result.verdict;
+
+        const title = document.createElement("strong");
+        title.textContent = result.verdict.toUpperCase();
+
+        const claim = document.createElement("p");
+        claim.textContent = result.claim;
+
+        const evidence = document.createElement("small");
+        evidence.textContent =
+          `Evidence: ${result.evidence || "No matching sentence"} · ` +
+          `Word coverage: ${Math.round(result.coverage * 100)}%`;
+
+        card.append(title, claim, evidence);
+        results.append(card);
+      }
+    });
+
+    document.getElementById("check").click();
+  </script>
+</body>
+</html>
